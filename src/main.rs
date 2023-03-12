@@ -1,15 +1,77 @@
-use std::{num::{ParseFloatError, ParseIntError}, fmt::Debug};
+use std::{fmt::Debug, ops::{Sub, Add, Mul, AddAssign, Div}, collections::{HashSet, HashMap}, io::{Write, self}};
 
-use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::dpi::{PhysicalSize};
+
+type Index = u16;
 
 #[derive(Debug, Clone)]
 pub struct Mesh {
-    vertices: Vec<Vertex>,
+    vertices: Vec<V3>,
+    normals: Vec<V3>,
     faces: Vec<Face>
 }
 impl Mesh {
+    pub fn merge_vertices(&mut self) {
+        const EPSILON: f32 = f32::EPSILON; 
+        let mut map: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i,  &a) in self.vertices.iter().enumerate() {
+            for (j, &b) in self.vertices.iter().enumerate().skip(i) {
+                let d = (a - b).size_sq();
+                if d.abs() >= EPSILON {continue;}
+                print!("{}, ", d);
+                let list = map.entry(i).or_insert_with(Vec::new);
+                if !list.contains(&i) {
+                    list.push(i);
+                }
+                if !list.contains(&j) {
+                    list.push(j);
+                }
+                let list = map.entry(j).or_insert_with(Vec::new);
+                if !list.contains(&i) {
+                    list.push(i);
+                }
+                if !list.contains(&j) {
+                    list.push(j);
+                }
+            }
+        }
+        println!();
+        for value in map.values_mut() {
+            value.sort()
+        }
+        for face in self.faces.iter_mut() {
+            for i in face {
+                let Some(verts) = map.get(&(*i as usize)) else {
+                    continue;
+                };
+                *i = verts[0] as Index;
+            }
+        }
+    }
+    
+    pub fn has_normals(&self) -> bool {
+        self.normals.len() == self.vertices.len()
+    }
+}
+
+pub fn generate_normals(vertices: &[V3], faces: &[Face]) -> Vec<V3> {
+    let mut normals = vec![V3 {x: 0., y: 0., z: 0.}; vertices.len()];
+    for face in faces.iter() {
+        let [a, b, c] = face.map(|i|vertices[i as usize]);
+        let normal = V3::cross(b - a, c - a).normalized();
+        for &i in face {
+            normals[i as usize] += normal;
+        }
+    }
+    for normal in normals.iter_mut() {
+        *normal = *normal * (1. / normal.size());
+    }
+    normals
+}
+
+impl Mesh {
     pub fn new() -> Self {
-        Mesh { vertices: Vec::new(), faces: Vec::new() }
+        Mesh { vertices: Vec::new(), normals: Vec::new(), faces: Vec::new() }
     }
 }
 
@@ -23,13 +85,19 @@ pub fn parse_obj(text: &str) -> Mesh {
                 let x: f32 = iter.next().unwrap().parse().unwrap();
                 let y: f32 = iter.next().unwrap().parse().unwrap();
                 let z: f32 = iter.next().unwrap().parse().unwrap();
-                mesh.vertices.push(Vertex { x, y, z });
+                mesh.vertices.push(V3 { x, y, z });
             }
             "f" => {
-                let a: u16 = iter.next().unwrap().parse().unwrap();
-                let b: u16 = iter.next().unwrap().parse().unwrap();
-                let c: u16 = iter.next().unwrap().parse().unwrap();
+                let a: Index = iter.next().unwrap().parse().unwrap();
+                let b: Index = iter.next().unwrap().parse().unwrap();
+                let c: Index = iter.next().unwrap().parse().unwrap();
                 mesh.faces.push([a - 1, b - 1, c - 1]);
+            }
+            "vn" => {
+                let x: f32 = iter.next().unwrap().parse().unwrap();
+                let y: f32 = iter.next().unwrap().parse().unwrap();
+                let z: f32 = iter.next().unwrap().parse().unwrap();
+                mesh.normals.push(V3 { x, y, z });
             }
             _ => {println!("unexpected {}", start)}
         }
@@ -38,19 +106,91 @@ pub fn parse_obj(text: &str) -> Mesh {
     mesh
 }
 
+pub fn mesh_to_obj<W: Write>(mesh: &Mesh, target: &mut W) -> io::Result<()> {
+    for vertex in mesh.vertices.iter() {
+        writeln!(target, "v {} {} {}", vertex.x, vertex.y, vertex.z)?;
+    }
+    for normal in mesh.normals.iter() {
+        writeln!(target, "vn {} {} {}", normal.x, normal.y, normal.z)?;
+    }
+    writeln!(target)?;
+    for face in mesh.faces.iter() {
+        writeln!(target, "f {} {} {}", face[0]+1, face[1]+1, face[2]+1)?;
+    }
+    Ok(())
+}
 
-type Face = [u16; 3];
+
+type Face = [Index; 3];
 
 #[derive(Debug, Clone, Copy)]
-pub struct Vertex {
+pub struct V3 {
     pub x: f32,
     pub y: f32,
     pub z: f32
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Color {
-    r: u8, g: u8, b: u8
+impl Sub<V3> for V3 {
+    type Output = V3;
+
+    fn sub(self, rhs: V3) -> V3 {
+        V3 { x: self.x-rhs.x, y: self.y-rhs.y, z: self.z-rhs.z }
+    }
+}
+impl Add<V3> for V3 {
+    type Output = V3;
+
+    fn add(self, rhs: V3) -> V3 {
+        V3 { x: self.x+rhs.x, y: self.y+rhs.y, z: self.z+rhs.z }
+    }
+}
+impl AddAssign<V3> for V3 {
+    fn add_assign(&mut self, rhs: V3) {
+        self.x += rhs.x;
+        self.y += rhs.y;
+        self.z += rhs.z;
+    }
+}
+
+impl Mul<f32> for V3 {
+    type Output = V3;
+
+    fn mul(self, rhs: f32) -> Self::Output {
+        V3 { x: self.x*rhs, y: self.y*rhs, z: self.z*rhs }
+    }
+}
+
+impl V3 {
+    fn perspective(self, width: f32, height: f32) -> V3 {
+        V3 {
+            x: self.x * height / self.z + width * 0.5,
+            y: self.y * height / self.z + height * 0.5,
+            z: self.z
+        }
+    }
+    pub fn xy(self) -> V2 {
+        V2 { x: self.x, y: self.y }
+    }
+    pub fn cross(self, other: V3) -> V3 {
+        V3 { 
+            x: self.y * other.z - self.z * other.y,
+            y: self.z * other.x - self.x * other.z,
+            z: self.x * other.y - self.y * other.x
+        }
+    }
+    pub fn dot(self, other: V3) -> f32 {
+        self.x*other.x + self.y*other.y + self.z+other.z
+    }
+    pub fn size_sq(self) -> f32 {
+        self.dot(self)
+    }
+    pub fn size(self) -> f32 {
+        self.dot(self).sqrt()
+    }
+
+    pub fn normalized(self) -> V3 {
+        self * (1. / self.size())
+    }
 }
 
 struct FrameBuffer {
@@ -65,45 +205,177 @@ impl FrameBuffer {
     pub fn new(width: usize, height: usize) -> Self {
         Self { colors: vec![0; width*height], depth: vec![f32::INFINITY; width*height], width, height }
     }
+
+    pub fn scale_into(&self, target: &mut Self) {
+        let scale = target.width.div(self.width).min(target.height / self.height);
+        for y in 0..self.height {
+            for x in 0..self.width {
+                for yo in 0..scale {
+                    let ty = y*scale + yo;
+                    for xo in 0..scale {
+                        let tx = x*scale + xo;
+                        target.colors[tx+ty*target.width] = self.colors[x+y*self.width];
+                    }
+                }
+            }
+        }
+    }
 }
 
-fn draw(buffer: &mut FrameBuffer, mesh: &Mesh) {
+#[derive(Debug, Clone)]
+struct M4x4([[f32; 4]; 4]);
+
+impl M4x4 {
+    pub fn no_translate(&self) -> Self {
+        let mut x: M4x4 = self.clone();
+        x.0[0][3] = 0.;
+        x.0[1][3] = 0.;
+        x.0[2][3] = 0.;
+        x.0[3][3] = 0.;
+        x
+    }
+
+    pub fn id() -> Self {
+        Self([
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [0., 0., 0., 1.],
+        ])
+    }
+    pub fn scaled(x: f32, y: f32, z: f32) -> Self {
+        Self([
+            [x , 0., 0., 0.],
+            [0., y , 0., 0.],
+            [0., 0., z , 0.],
+            [0., 0., 0., 1.],
+        ])
+    }
+    pub fn translate(x: f32, y: f32, z: f32) -> Self {
+        Self([
+            [1., 0., 0., x ],
+            [0., 1., 0., y ],
+            [0., 0., 1., z ],
+            [0., 0., 0., 1.],
+        ])
+    }
+    pub fn rotated_z(angle: f32) -> Self {
+        let sin = angle.sin();
+        let cos = angle.cos();
+
+        Self([
+            [cos , sin, 0., 0.],
+            [-sin, cos, 0., 0.],
+            [0.  , 0. , 1., 0.],
+            [0.  , 0. , 0., 1.],
+        ])
+    }
+    pub fn rotated_x(angle: f32) -> Self {
+        let sin = angle.sin();
+        let cos = angle.cos();
+
+        Self([
+            [1., 0.  , 0. , 0.],
+            [0., cos , sin, 0.],
+            [0., -sin, cos, 0.],
+            [0., 0.  , 0. , 1.],
+        ])
+    }
+    pub fn rotated_y(angle: f32) -> Self {
+        let sin = angle.sin();
+        let cos = angle.cos();
+
+        Self([
+            [cos , 0. , sin, 0.],
+            [0.  , 1. , 0. , 0.],
+            [-sin, 0. , cos, 0.],
+            [0.  , 0. , 0. , 1.],
+        ])
+    }
+}
+
+impl Mul<M4x4> for M4x4 {
+    type Output = M4x4;
+
+    fn mul(self, rhs: M4x4) -> Self::Output {
+        let mut out = M4x4([[0.;4]; 4]);
+        for y in 0..4usize {
+            for x in 0..4 {
+                for i in 0..4 {
+                    out.0[y][x] += self.0[y][i] * rhs.0[i][x];
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Mul<V3> for &M4x4 {
+    type Output = V3;
+
+    fn mul(self, rhs: V3) -> Self::Output {
+        V3 {
+            x: self.0[0][0] * rhs.x + self.0[0][1] * rhs.y + self.0[0][2] * rhs.z + self.0[0][3],
+            y: self.0[1][0] * rhs.x + self.0[1][1] * rhs.y + self.0[1][2] * rhs.z + self.0[1][3],
+            z: self.0[2][0] * rhs.x + self.0[2][1] * rhs.y + self.0[2][2] * rhs.z + self.0[2][3],
+        }
+    }
+}
+
+
+fn draw(buffer: &mut FrameBuffer, mesh: &Mesh, directional: V3, matrix: &M4x4) {
+    let directional = directional.normalized();
+    const AMBIANT: f32 = 40.;
+    const DIRECT: f32 = 200.;
+    let width = buffer.width as f32;
+    let height = buffer.height as f32;
+
+    let mut vertices: Vec<V3> = mesh.vertices.iter()
+        .map(|&v| {
+            matrix * v
+            // let mut v = v;
+            // v.z += 7.;
+            // v.y *= -1.;
+            // v
+        })
+        .collect();
+
+    let normals = generate_normals(&vertices, &mesh.faces);
+
+    for vertex in vertices.iter_mut() {
+        *vertex = vertex.perspective(width, height);
+    }
+
     const EPSILON: f32 = 2.;
-    for &[a, b, c] in mesh.faces.iter() {
-        let Vertex {x: x1, y: y1, z: z1} = mesh.vertices[a as usize];
-        let Vertex {x: x2, y: y2, z: z2} = mesh.vertices[b as usize];
-        let Vertex {x: x3, y: y3, z: z3} = mesh.vertices[c as usize];
+    for face in mesh.faces.iter() {
+        let [a, b, c] = face.map(|i| vertices[i as usize]);
 
-        let x1 = x1 * buffer.height as f32 / z1 + buffer.width as f32 * 0.5;
-        let y1 = y1 * buffer.height as f32 / z1 + buffer.height as f32 * 0.5;
-
-        let x2 = x2 * buffer.height as f32 / z2 + buffer.width as f32 * 0.5;
-        let y2 = y2 * buffer.height as f32 / z2 + buffer.height as f32 * 0.5;
-
-        let x3 = x3 * buffer.height as f32 / z3 + buffer.width as f32 * 0.5;
-        let y3 = y3 * buffer.height as f32 / z3 + buffer.height as f32 * 0.5;
-
-        let a = V2 {x: x1, y: y1};
-        let b = V2 {x: x2, y: y2};
-        let c = V2 {x: x3, y: y3};
-
-        let total_area = triangle_area_x2(V2 { x: x1, y: y1 }, V2 { x: x2, y: y2 }, V2 { x: x3, y: y3 });
-        for y in (y1.min(y2).min(y3)).max(0f32) as usize ..= (y1.max(y2).max(y3)).min(buffer.height as f32 - 1.) as usize {
-            for x in (x1.min(x2).min(x3)).max(0f32) as usize ..= (x1.max(x2).max(x3)).min(buffer.width as f32 - 1.) as usize {
+        let total_area = triangle_area_x2(a.xy(), b.xy(), c.xy());
+        for y in (a.y.min(b.y).min(c.y)).max(0f32) as usize ..= (a.y.max(b.y).max(c.y)).min(buffer.height as f32 - 1.) as usize {
+            for x in (a.x.min(b.x).min(c.x)).max(0f32) as usize ..= (a.x.max(b.x).max(c.x)).min(buffer.width as f32 - 1.) as usize {
                 let p = V2 {x: x as f32, y: y as f32};
-                let aa = triangle_area_x2(b, c, p);
-                let ab = triangle_area_x2(a, c, p);
-                let ac = triangle_area_x2(a, b, p);
-                if (aa + ab + ac - total_area).abs() > EPSILON {continue;}
-                let z = (z1*aa + z2*ab + z3*ac) / total_area;
-                if z < 1. || z >= buffer.depth[x + y*buffer.width] {continue;}
 
-                let r = (255. / z) as u32; // (255f32 * aa/total_area).min(255f32) as u32;
-                let g = (255. / z) as u32; // (255f32 * ab/total_area).min(255f32) as u32;
-                let b = (255. / z) as u32; // (255f32 * ac/total_area).min(255f32) as u32;
+                let aa = triangle_area_x2(b.xy(), c.xy(), p);
+                let ab = triangle_area_x2(a.xy(), c.xy(), p);
+                let ac = triangle_area_x2(a.xy(), b.xy(), p);
+                if (aa + ab + ac - total_area).abs() > 1. {continue;}
+                let aa = aa / total_area;
+                let ab = ab / total_area;
+                let ac = ac / total_area;
+                
+                let z = a.z*aa + b.z*ab + c.z*ac;
+                if z < 1. || z >= buffer.depth[x + y*buffer.width] {continue;}
+                buffer.depth[x + y*buffer.width] = z;
+
+                let [n1, n2, n3] = face.map(|i| normals[i as usize]);
+                let normal = n1*aa + n2*ab + n3*ac;
+                let lighting = (AMBIANT + normal.dot(directional).mul(DIRECT / normal.size())).max(0.).min(255.) as u32;
+
+                let r = lighting; // (255. / z) as u32; // (255f32 * aa/total_area).min(255f32) as u32;
+                let g = lighting; //(255. / z) as u32; // (255f32 * ab/total_area).min(255f32) as u32;
+                let b = lighting; //(255. / z) as u32; // (255f32 * ac/total_area).min(255f32) as u32;
 
                 buffer.colors[x + y*buffer.width] = r << 16 | g << 8 | b << 0;
-                buffer.depth[x + y*buffer.width] = z;
             }
         }
     }    
@@ -116,11 +388,11 @@ pub struct V2 {
 }
 
 
-impl Into<V2> for Vertex {
-    fn into(self) -> V2 {
-        V2 { x: self.x, y: self.y }
-    }
-}
+// impl Into<V2> for V3 {
+//     fn into(self) -> V2 {
+//         V2 { x: self.x, y: self.y }
+//     }
+// }
 
 pub fn triangle_area_x2(p1: V2, p2: V2, p3: V2) -> f32 {
     (p1.x*(p2.y-p3.y) + p2.x*(p3.y-p1.y) + p3.x*(p1.y-p2.y)).abs()
@@ -128,15 +400,28 @@ pub fn triangle_area_x2(p1: V2, p2: V2, p3: V2) -> f32 {
 
 fn main() {
     let mut mesh = parse_obj(&std::fs::read_to_string("pot.obj").unwrap());
-    for vertex in mesh.vertices.iter_mut() {
-        vertex.y = vertex.y * -1. + 1.;
-        vertex.z += 7.;
-    }
+    // mesh.merge_vertices();
+    // for vertex in mesh.vertices.iter_mut() {
+    //     vertex.y = vertex.y * -1. + 1.;
+    //     vertex.z += 7.;
+    // }
+    let mut trans_x = 0.;
+    let mut trans_y = 0.;
+    let mut trans_z = 7.;
+    let mut rot_x = 0.;
+    let mut rot_y = 0.;
 
     println!("Hello, world!");
+    
+    let size = 256;
+    let scale = 4;
+    let mut buffer = FrameBuffer::new(size, size);
+    
+    let mut scaled = FrameBuffer::new(buffer.width*scale, buffer.height*scale);
 
-    let mut buffer = FrameBuffer::new(1024, 1024);
-    draw(&mut buffer, &mesh);
+    println!("done drawing");
+
+    // mesh_to_obj(&mesh, &mut std::fs::File::create("teapot.obj").unwrap()).unwrap();
 
     use softbuffer::GraphicsContext;
     use winit::event::{Event, WindowEvent};
@@ -147,15 +432,14 @@ fn main() {
     let mut graphics_context = unsafe { GraphicsContext::new(&window, &window) }.unwrap();
 
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
-        window.set_inner_size(PhysicalSize::new(buffer.width as u32, buffer.height as u32));
+        *control_flow = ControlFlow::Poll;
 
         match event {
             Event::RedrawRequested(window_id) if window_id == window.id() => {
-                let (width, height) = {
-                    let size = window.inner_size();
-                    (size.width, size.height)
-                };
+                // let (width, height) = {
+                //     let size = window.inner_size();
+                //     (size.width, size.height)
+                // };
                 // let buffer = (0..((width * height) as usize))
                 //     .map(|index| {
                 //         let y = index / (width as usize);
@@ -169,8 +453,6 @@ fn main() {
                 //         color as u32
                 //     })
                 //     .collect::<Vec<_>>();
-                let pixels = buffer.colors.as_slice();
-                graphics_context.set_buffer( pixels, width as u16, height as u16);
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -180,5 +462,28 @@ fn main() {
             }
             _ => {}
         }
+
+        let wanted_size = PhysicalSize::new(scaled.width as u32, scaled.height as u32);
+        if window.inner_size() != wanted_size {
+            window.set_inner_size(wanted_size);
+        }
+
+        let matrix = M4x4::scaled(1., -1., 1.) 
+            * M4x4::translate(trans_x, trans_y, trans_z) 
+            * M4x4::rotated_y(rot_y)
+            * M4x4::rotated_x(rot_x)
+            * M4x4::translate(0., -1., 0.)  
+        ;
+        buffer.colors.fill(0);
+        buffer.depth.fill(f32::INFINITY);
+        draw(&mut buffer, &mesh, V3 { x: 0., y: 1., z: 0.2 }, &matrix);
+        buffer.scale_into(&mut scaled);
+
+        let pixels = scaled.colors.as_slice();
+        graphics_context.set_buffer( pixels, scaled.width as u16, scaled.height as u16);
+
+
+        rot_y += 0.00069 * 1.5;
+        rot_x += 0.000420 * 1.5;
     });
 }
