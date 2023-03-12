@@ -4,7 +4,23 @@ version = "0.1.0"
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[lib]
+crate-type   = ["cdylib", "rlib"]
+
 
 [dependencies]
-softbuffer = "0.2.0"
-winit = "0.28.2"
+argh = "0.1.10"
+embedded-graphics = "0.7.1"
+rpi-led-panel = "0.2.0"
+
+
+[dev-dependencies]
+# softbuffer = {version="0.2.0"}
+# winit = {version="0.28.2"}
+
+# [features]
+# build-binary = ["softbuffer", "winit"]
+
+# [[bin]]
+# name = "main"
+# required-features = ["build-binary"]
