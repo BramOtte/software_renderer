@@ -34,7 +34,7 @@ pub fn main() {
     config.rows = 64;
     config.cols = 64 * 5;
     config.refresh_rate = 200;
-    config.pwm_bits = 8;
+    config.pwm_bits = 11;
     config.slowdown = Some(2);
 
     let rows = config.rows;
@@ -44,7 +44,7 @@ pub fn main() {
     let (matrix_to_main_sender, matrix_to_main_reciever) = std::sync::mpsc::sync_channel(0);
     let hande = std::thread::spawn(move || {
         let (mut led_matrix, mut canvas) = RGBMatrix::new(config, 0).expect("Matrix initialization failed");
-        loop {
+        for frame in 0.. {
             let old_buffer = std::mem::replace(&mut matrix_buffer,  main_to_matrix_reciever.recv().unwrap());
             matrix_to_main_sender.send(old_buffer);
 
@@ -64,6 +64,11 @@ pub fn main() {
                 }
             }
             canvas = led_matrix.update_on_vsync(canvas);
+
+
+            if frame & 63 == 0 {
+                println!("{}", led_matrix.get_framerate());
+            }
         }
     });
 
@@ -78,7 +83,7 @@ pub fn main() {
             * M4x4::rotated_x(rot_x)
             * M4x4::translate(0., -1., 0.);
 
-        buffer.colors.fill(0);
+        buffer.colors.fill(0xff_ff_ff);
         buffer.depth.fill(f32::INFINITY);
         draw(&mut buffer, &mesh, directional, &transform);
         let t_drawn = Instant::now();
@@ -88,13 +93,13 @@ pub fn main() {
 
         let t_shown = Instant::now();
 
-        if frame & 63 == 0 {
-            print!("\r                      \rdraw: {:?}, show: {:?}",
-                t_drawn - t_start,
-                t_shown - t_drawn
-            );
-            std::io::stdout().flush().unwrap()
-        }
+        // if frame & 63 == 0 {
+        //     // print!("\r                      \rdraw: {:?}, show: {:?}",
+        //     //     t_drawn - t_start,
+        //     //     t_shown - t_drawn
+        //     // );
+        //     std::io::stdout().flush().unwrap()
+        // }
 
         let speed = 3.;
         rot_y += 0.0069 * speed as f32;
