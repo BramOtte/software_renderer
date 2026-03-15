@@ -177,7 +177,7 @@ impl V3 {
         }
     }
     pub fn dot(self, other: V3) -> f32 {
-        self.x*other.x + self.y*other.y + self.z+other.z
+        self.x*other.x + self.y*other.y + self.z*other.z
     }
     pub fn size_sq(self) -> f32 {
         self.dot(self)
@@ -338,8 +338,19 @@ pub fn draw(buffer: &mut FrameBuffer, mesh: &Mesh, directional: V3, matrix: &M4x
     vertices.iter_mut().for_each(|vertex| *vertex = vertex.perspective(width, height));
 
     const EPSILON: f32 = 0.01;
+    const NEAR: f32 = 1.;
     for face in mesh.faces.iter() {
-        let [a, b, c] = face.map(|i| vertices[i as usize]);
+        let [mut a, mut b, mut c] = face.map(|i| vertices[i as usize]);
+        if a.z < NEAR && b.z < NEAR && c.z < NEAR {
+            continue;
+        }
+        const E: f32 = 0.01;
+        if a.z < E {a.z = E}
+        if b.z < E {b.z = E}
+        if c.z < E {c.z = E}
+
+
+        
         let [la, lb, lc] = face.map(|i| {
             let normal = normals[i as usize];
             (AMBIANT + normal.dot(directional).mul(DIRECT / normal.size())).max(0.).min(255.)
@@ -358,8 +369,8 @@ pub fn draw(buffer: &mut FrameBuffer, mesh: &Mesh, directional: V3, matrix: &M4x
                 let ab = ab / total_area;
                 let ac = ac / total_area;
                 
-                let z = a.z*aa + b.z*ab + c.z*ac;
-                if z < 1. || z >= buffer.depth[x + y*buffer.width] {continue;}
+                let z = 1./((1./a.z)*aa + (1./b.z)*ab + (1./c.z)*ac);
+                if z < NEAR || z >= buffer.depth[x + y*buffer.width] {continue;}
                 buffer.depth[x + y*buffer.width] = z;
 
                 let lighting = (la*aa + lb*ab + lc*ac) as u32;
